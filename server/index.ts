@@ -8,6 +8,7 @@ import {
   googleHandleCallback,
   googleSignedIn,
   listImportantEmails,
+  nextMeeting,
   sendReply,
   type Email,
 } from './google.ts'
@@ -16,6 +17,7 @@ import {
   mockCommandTranscript,
   mockDraft,
   mockEmails,
+  mockMeeting,
   mockPeople,
   mockSummaries,
   mockTranscript,
@@ -199,6 +201,11 @@ app.post('/api/reply/send', async (req, res) => {
   const email = await emailById(emailId)
   if (!config.mock) await sendReply(email, text)
   res.json({ sent: true })
+})
+
+// The next calendar event, or null when there is nothing coming up.
+app.get('/api/meeting', async (_req, res) => {
+  res.json({ meeting: config.mock ? mockMeeting() : await nextMeeting() })
 })
 
 // A spoken command such as "Message Dima: I'm on my way", resolved to a person and a message.

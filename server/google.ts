@@ -159,3 +159,65 @@ export async function sendReply(email: Email, text: string) {
   const raw = Buffer.from(lines.join('\r\n'), 'utf8').toString('base64url')
   await gmail.users.messages.send({ userId: 'me', requestBody: { raw, threadId: email.threadId } })
 }
+
+export interface Meeting {
+  id: string
+  title: string
+  /** ISO start time. */
+  start: string
+  /** First names of the other attendees. */
+  attendees: string[]
+  /** Where it happens: "Zoom", "Meet", or a short location. Empty if unknown. */
+  place: string
+}
+
+// Calendar often has only an email address for a guest; an address makes a poor name
+// ("kathy7"), so those guests are left out.
+function attendeeName(displayName: string | null | undefined) {
+  return (displayName ?? '').trim().split(/\s+/)[0] ?? ''
+}
+
+function meetingPlace(parts: (string | null | undefined)[], location: string | null | undefined) {
+  const text = parts.filter(Boolean).join(' ').toLowerCase()
+  if (text.includes('zoom')) return 'Zoom'
+  if (text.includes('meet.google') || text.includes('google meet')) return 'Meet'
+  if (text.includes('teams')) return 'Teams'
+  const place = (location ?? '').split(',')[0].trim()
+  return /^https?:/i.test(place) ? '' : place.slice(0, 24)
+}
+
+// A meeting that started up to this long ago still counts as "next": you may be walking to it.
+const JUST_STARTED_MS = 10 * 60_000
+
+/** The next timed event on the primary calendar that the user has not declined. */
+export async function nextMeeting(): Promise<Meeting | null> {
+  const calendar = google.calendar({ version: 'v3', auth: oauth })
+  const list = await calendar.events.list({
+    calendarId: 'primary',
+    timeMin: new Date().toISOString(),
+    singleEvents: true,
+    orderBy: 'startTime',
+    maxResults: 10,
+  })
+  const now = Date.now()
+  const event = (list.data.items ?? []).find(e => {
+    // All-day events have a date but no dateTime.
+    if (!e.start?.dateTime || e.status === 'cancelled') return false
+    if (e.attendees?.some(a => a.self && a.responseStatus === 'declined')) return false
+    return new Date(e.start.dateTime).getTime() > now - JUST_STARTED_MS
+  })
+  if (!event?.start?.dateTime) return null
+  return {
+    id: event.id ?? '',
+    title: event.summary || 'Busy',
+    start: new Date(event.start.dateTime).toISOString(),
+    attendees: (event.attendees ?? [])
+      .filter(a => !a.self && !a.resource)
+      .map(a => attendeeName(a.displayName))
+      .filter(Boolean),
+    place: meetingPlace(
+      [event.conferenceData?.conferenceSolution?.name, event.hangoutLink, event.location],
+      event.location,
+    ),
+  }
+}

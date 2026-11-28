@@ -40,3 +40,13 @@ export const mockPeople = [
 export const mockCommandTranscript = "Message Dima: I'm on my way"
 
 export const mockCommand = { chatId: 101, spokenName: 'Dima', message: "I'm on my way" }
+
+export function mockMeeting() {
+  return {
+    id: 'e1',
+    title: 'Design review',
+    start: new Date(Date.now() + 25 * 60_000).toISOString(),
+    attendees: ['Alex', 'Mia'],
+    place: 'Zoom',
+  }
+}

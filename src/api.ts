@@ -24,6 +24,15 @@ export interface EmailItem {
   summary: string
 }
 
+export interface Meeting {
+  id: string
+  title: string
+  /** ISO start time. */
+  start: string
+  attendees: string[]
+  place: string
+}
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, init)
   const data = await res.json().catch(() => ({}))
@@ -42,6 +51,7 @@ function postJson<T>(path: string, body: unknown) {
 export const api = {
   status: () => call<Status>('/api/status'),
   emails: async () => (await call<{ emails: EmailItem[] }>('/api/emails')).emails,
+  meeting: async () => (await call<{ meeting: Meeting | null }>('/api/meeting')).meeting,
   // `kind` only selects the canned transcript when the server runs in mock mode.
   stt: async (pcm: Uint8Array, kind: 'reply' | 'command') =>
     (

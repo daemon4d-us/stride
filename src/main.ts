@@ -1,5 +1,5 @@
 import { waitForEvenAppBridge, OsEventTypeList } from '@evenrealities/even_hub_sdk'
-import { api, type EmailItem, type Status } from './api'
+import { api, type EmailItem, type Meeting, type Status } from './api'
 import { Display, type View } from './display'
 import { Recorder, meter } from './recorder'
 
@@ -15,6 +15,7 @@ type Screen =
   | { name: 'loading' }
   | { name: 'signin'; url: string }
   | { name: 'list' }
+  | { name: 'meeting' }
   | { name: 'listening'; voice: Voice }
   | { name: 'working'; header: string; label: string }
   | { name: 'draft'; text: string }
@@ -27,11 +28,48 @@ let screen: Screen = { name: 'loading' }
 let status: Status | undefined
 let emails: EmailItem[] = []
 let index = 0
+let meeting: Meeting | null = null
+// The meeting that has already popped up on its own, so it does so only once.
+let announcedMeeting = ''
 let recorder: Recorder | null = null
 let sentTimer: number | undefined
 
 function clock() {
   return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: false })
+}
+
+function timeOf(date: Date) {
+  return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: false })
+}
+
+// "in 25 min", "in 2 h 5 min", "tomorrow", "Mon 30".
+function until(start: Date) {
+  const minutes = Math.round((start.getTime() - Date.now()) / 60_000)
+  if (minutes <= 0) return 'now'
+  if (minutes < 60) return `in ${minutes} min`
+  const today = new Date()
+  if (start.toDateString() === today.toDateString()) {
+    const rest = minutes % 60
+    return `in ${Math.floor(minutes / 60)} h${rest ? ` ${rest} min` : ''}`
+  }
+  const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1)
+  if (start.toDateString() === tomorrow.toDateString()) return 'tomorrow'
+  return `${start.toLocaleDateString([], { weekday: 'short' })} ${start.getDate()}`
+}
+
+function meetingView(): View {
+  const hint = 'tap: mail'
+  if (!meeting) return { header: 'Next meeting', main: 'No upcoming meetings', hint }
+  const start = new Date(meeting.start)
+  const names = meeting.attendees.slice(0, 3).join(', ')
+  const more = meeting.attendees.length > 3 ? ` +${meeting.attendees.length - 3}` : ''
+  const details = [names && `with ${names}${more}`, meeting.place].filter(Boolean).join(' · ')
+  return {
+    header: `Next meeting · ${until(start)}`,
+    main: `${timeOf(start)} ${meeting.title}`,
+    sub: details || undefined,
+    hint,
+  }
 }
 
 function firstName(name: string) {
@@ -56,6 +94,8 @@ function view(): View {
         main: `${email.from}: ${email.summary}`,
         hint: 'tap: reply · swipe: next · hold: message',
       }
+    case 'meeting':
+      return meetingView()
     case 'listening':
       return {
         header: voiceHeader(screen.voice),
@@ -107,13 +147,53 @@ async function load() {
       go({ name: 'signin', url: status.signInUrl })
       return
     }
-    emails = await api.emails()
+    // The calendar is optional: mail still works if it can't be read.
+    const [mail, next] = await Promise.all([api.emails(), api.meeting().catch(() => null)])
+    emails = mail
+    meeting = next
     index = 0
     go({ name: 'list' })
+    announceMeeting()
   } catch (err) {
     fail(err)
   }
 }
+
+// --- Calendar
+
+const ANNOUNCE_BEFORE_MS = 30 * 60_000
+
+// The next meeting shows up on its own once, 30 minutes before it starts.
+function announceMeeting() {
+  if (screen.name !== 'list' || !meeting || meeting.id === announcedMeeting) return
+  const left = new Date(meeting.start).getTime() - Date.now()
+  if (left <= 0 || left > ANNOUNCE_BEFORE_MS) return
+  announcedMeeting = meeting.id
+  go({ name: 'meeting' })
+}
+
+// Swipe up from the first email: show the next meeting, refreshed from the calendar.
+async function openMeeting() {
+  go({ name: 'working', header: 'Next meeting', label: 'Loading…' })
+  try {
+    meeting = await api.meeting()
+    if (meeting) announcedMeeting = meeting.id
+    go({ name: 'meeting' })
+  } catch (err) {
+    fail(err)
+  }
+}
+
+let ticks = 0
+window.setInterval(async () => {
+  if (screen.name !== 'list' && screen.name !== 'meeting') return
+  // Re-read the calendar every 5 minutes; a failure keeps the last known meeting.
+  if (++ticks % 10 === 0) meeting = await api.meeting().catch(() => meeting)
+  if (screen.name !== 'list' && screen.name !== 'meeting') return
+  // Keeps the clock and the "in 25 min" countdown current.
+  display.show(view())
+  announceMeeting()
+}, 30_000)
 
 // --- Voice
 
@@ -218,6 +298,7 @@ function onTap() {
     case 'message':
       sendMessage(screen.chatId, screen.to, screen.text)
       break
+    case 'meeting':
     case 'sent':
       go({ name: 'list' })
       break
@@ -266,7 +347,17 @@ function onHold() {
 }
 
 function onSwipe(step: 1 | -1) {
-  if (screen.name !== 'list' || emails.length === 0) return
+  if (screen.name === 'meeting') {
+    if (step === 1) go({ name: 'list' })
+    return
+  }
+  if (screen.name !== 'list') return
+  // The meeting sits above the first email.
+  if (step === -1 && index === 0) {
+    openMeeting()
+    return
+  }
+  if (emails.length === 0) return
   const next = Math.min(emails.length - 1, Math.max(0, index + step))
   if (next === index) return
   index = next
