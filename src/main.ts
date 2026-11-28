@@ -1,104 +1,89 @@
-import {
-  waitForEvenAppBridge,
-  TextContainerProperty,
-  CreateStartUpPageContainer,
-  TextContainerUpgrade,
-  OsEventTypeList,
-} from '@evenrealities/even_hub_sdk'
+import { waitForEvenAppBridge, OsEventTypeList } from '@evenrealities/even_hub_sdk'
 import { api, type EmailItem } from './api'
+import { Display, type View } from './display'
+import { Recorder, meter } from './recorder'
 
 const bridge = await waitForEvenAppBridge()
-
-// One full-canvas text container; every screen is a text update to it.
-// Layout is a placeholder until the Figma mockups arrive.
-await bridge.createStartUpPageContainer(
-  new CreateStartUpPageContainer({
-    containerTotalNum: 1,
-    textObject: [
-      new TextContainerProperty({
-        xPosition: 0,
-        yPosition: 0,
-        width: 576,
-        height: 288,
-        borderWidth: 0,
-        borderColor: 5,
-        paddingLength: 8,
-        containerID: 1,
-        containerName: 'main',
-        content: 'Stride\nLoading…',
-        isEventCapture: 1,
-      }),
-    ],
-  }),
-)
-
-let shown = ''
-function show(content: string) {
-  if (content === shown) return
-  shown = content
-  bridge.textContainerUpgrade(new TextContainerUpgrade({ containerID: 1, containerName: 'main', content }))
-}
+const display = new Display(bridge)
 
 // --- State
 
 type Screen =
+  | { name: 'loading' }
   | { name: 'signin'; url: string }
   | { name: 'list' }
-  | { name: 'detail' }
-  | { name: 'recording' }
-  | { name: 'busy'; label: string }
-  | { name: 'draft'; text: string; heard: string }
-  | { name: 'notice'; text: string; next: Screen }
+  | { name: 'listening' }
+  | { name: 'working'; label: string }
+  | { name: 'draft'; text: string }
+  | { name: 'sent'; at: string }
+  // retry: tap records again (speech wasn't understood); otherwise tap goes back to the list.
+  | { name: 'error'; text: string; retry: boolean }
 
-let screen: Screen = { name: 'busy', label: 'Loading…' }
+let screen: Screen = { name: 'loading' }
 let emails: EmailItem[] = []
 let index = 0
-let audio: Uint8Array[] = []
+let recorder: Recorder | null = null
+let sentTimer: number | undefined
 
-function render() {
+function clock() {
+  return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: false })
+}
+
+function firstName(email: EmailItem) {
+  return email.from.split(/\s+/)[0] || email.from
+}
+
+function view(): View {
   const email = emails[index]
   switch (screen.name) {
+    case 'loading':
+      return { header: 'Stride', main: 'Loading…' }
     case 'signin':
-      show(`Sign in to Google on your phone or laptop:\n${screen.url}\n\nTap when done`)
-      break
+      return { header: 'Stride · sign in to Google', main: `Open on your phone or laptop:\n${screen.url}`, hint: 'tap: done' }
     case 'list':
-      // Walking view: who and the one line, nothing else.
-      show(
-        email
-          ? `${index + 1}/${emails.length}  ${email.from}\n\n${email.summary}`
-          : 'No important emails\n\nTap to refresh',
-      )
-      break
-    case 'detail':
-      show(`${email.from}\n${email.subject}\n\n${email.summary}\n\nTap: reply by voice · Double tap: back`)
-      break
-    case 'recording':
-      show(`Reply to ${email.from}\n\nListening…\n\nTap when done · Double tap: cancel`)
-      break
-    case 'busy':
-      show(screen.label)
-      break
+      if (!email) return { header: `${clock()} · Mail`, main: 'No important emails', hint: 'tap: refresh' }
+      return {
+        header: `${clock()} · Mail · ${index + 1} of ${emails.length}`,
+        main: `${email.from}: ${email.summary}`,
+        hint: 'tap: reply · swipe: next',
+      }
+    case 'listening':
+      return {
+        header: `Reply to ${firstName(email)}`,
+        main: 'Listening…',
+        sub: meter(recorder?.levels ?? []),
+        subBright: true,
+        hint: 'speak now · double tap: cancel',
+      }
+    case 'working':
+      return { header: `Reply to ${firstName(email)}`, main: screen.label }
     case 'draft':
-      show(`To ${email.from}:\n\n${screen.text}\n\nTap: send · Double tap: cancel`)
-      break
-    case 'notice':
-      show(`${screen.text}\n\nTap to continue`)
-      break
+      return {
+        header: `Reply to ${firstName(email)}`,
+        main: screen.text,
+        boxed: true,
+        hint: 'tap: send · double tap: redo',
+      }
+    case 'sent':
+      return { header: 'Mail', main: 'Sent', sub: `to ${firstName(email)} · ${screen.at}` }
+    case 'error':
+      return { header: 'Error', main: screen.text, hint: screen.retry ? 'tap: retry · double tap: cancel' : 'tap: continue' }
   }
 }
 
 function go(next: Screen) {
+  window.clearTimeout(sentTimer)
   screen = next
-  render()
+  display.show(view())
 }
 
-function fail(err: unknown, next: Screen) {
+function fail(err: unknown) {
   console.error(err)
-  go({ name: 'notice', text: err instanceof Error ? err.message : String(err), next })
+  go({ name: 'error', text: err instanceof Error ? err.message : String(err), retry: false })
 }
 
 async function load() {
-  go({ name: 'busy', label: 'Stride\nLoading…' })
+  go({ name: 'loading' })
   try {
     const status = await api.status()
     if (!status.signedIn) {
@@ -109,42 +94,68 @@ async function load() {
     index = 0
     go({ name: 'list' })
   } catch (err) {
-    fail(err, { name: 'list' })
+    fail(err)
   }
 }
 
-async function finishRecording() {
-  await bridge.audioControl(false)
+// --- Voice reply
+
+function startListening() {
+  recorder = new Recorder()
+  bridge.audioControl(true)
+  go({ name: 'listening' })
+}
+
+function stopListening() {
+  bridge.audioControl(false)
+  const done = recorder
+  recorder = null
+  return done
+}
+
+const NOT_HEARD = "Didn't catch that.\nTap to retry."
+
+async function finishListening() {
+  const done = stopListening()
+  if (!done) return
   const email = emails[index]
-  const pcm = new Uint8Array(audio.reduce((n, chunk) => n + chunk.length, 0))
-  let offset = 0
-  for (const chunk of audio) {
-    pcm.set(chunk, offset)
-    offset += chunk.length
-  }
-  audio = []
   try {
-    go({ name: 'busy', label: 'Transcribing…' })
-    const heard = await api.stt(pcm)
+    go({ name: 'working', label: 'Transcribing…' })
+    const heard = await api.stt(done.pcm())
     if (!heard) {
-      go({ name: 'notice', text: "Didn't catch that", next: { name: 'detail' } })
+      go({ name: 'error', text: NOT_HEARD, retry: true })
       return
     }
-    go({ name: 'busy', label: `"${heard}"\n\nWriting reply…` })
-    const text = await api.draft(email.id, heard)
-    go({ name: 'draft', text, heard })
+    go({ name: 'working', label: 'Writing reply…' })
+    go({ name: 'draft', text: await api.draft(email.id, heard) })
   } catch (err) {
-    fail(err, { name: 'detail' })
+    fail(err)
+  }
+}
+
+function onAudio(pcm: Uint8Array) {
+  if (screen.name !== 'listening' || !recorder) return
+  const event = recorder.push(pcm)
+  if (event === 'finished') {
+    finishListening()
+  } else if (event === 'no-speech') {
+    stopListening()
+    go({ name: 'error', text: NOT_HEARD, retry: true })
+  } else if (recorder.levels.length % 3 === 0) {
+    // Refresh the level meter about three times a second; display writes are slow over Bluetooth.
+    display.show(view())
   }
 }
 
 async function sendDraft(text: string) {
-  go({ name: 'busy', label: 'Sending…' })
+  go({ name: 'working', label: 'Sending…' })
   try {
     await api.send(emails[index].id, text)
-    go({ name: 'notice', text: 'Sent', next: { name: 'list' } })
+    go({ name: 'sent', at: clock() })
+    // The confirmation closes on its own after 2 seconds.
+    sentTimer = window.setTimeout(() => go({ name: 'list' }), 2000)
   } catch (err) {
-    fail(err, { name: 'draft', text, heard: '' })
+    fail(err)
   }
 }
 
@@ -156,52 +167,54 @@ function onTap() {
       load()
       break
     case 'list':
-      if (emails.length) go({ name: 'detail' })
+      if (emails.length) startListening()
       else load()
       break
-    case 'detail':
-      audio = []
-      bridge.audioControl(true)
-      go({ name: 'recording' })
-      break
-    case 'recording':
-      finishRecording()
+    case 'listening':
+      // Recording normally ends on its own after a pause; a tap ends it right away.
+      finishListening()
       break
     case 'draft':
       sendDraft(screen.text)
       break
-    case 'notice':
-      go(screen.next)
+    case 'sent':
+      go({ name: 'list' })
+      break
+    case 'error':
+      if (screen.retry) startListening()
+      else go({ name: 'list' })
       break
   }
 }
 
-// Double tap steps back one level; from the top level it exits the app.
 function onDoubleTap() {
   switch (screen.name) {
-    case 'detail':
+    case 'listening':
+      stopListening()
       go({ name: 'list' })
       break
-    case 'recording':
-      bridge.audioControl(false)
-      audio = []
-      go({ name: 'detail' })
-      break
     case 'draft':
-      go({ name: 'notice', text: 'Cancelled', next: { name: 'detail' } })
+      // Redo: dictate the reply again.
+      startListening()
       break
-    case 'notice':
-      go(screen.next)
+    case 'error':
+    case 'sent':
+      go({ name: 'list' })
+      break
+    case 'working':
       break
     default:
+      // Top level: double tap exits the app.
       bridge.shutDownPageContainer(1)
   }
 }
 
-function onScroll(step: 1 | -1) {
+function onSwipe(step: 1 | -1) {
   if (screen.name !== 'list' || emails.length === 0) return
-  index = Math.min(emails.length - 1, Math.max(0, index + step))
-  render()
+  const next = Math.min(emails.length - 1, Math.max(0, index + step))
+  if (next === index) return
+  index = next
+  display.show(view())
 }
 
 // CLICK_EVENT is 0 and protobuf omits zero values, so a tap arrives with eventType undefined.
@@ -211,10 +224,12 @@ function eventTypeOf(envelope?: { eventType?: OsEventTypeList }): OsEventTypeLis
   return envelope.eventType ?? OsEventTypeList.CLICK_EVENT
 }
 
+await display.start(view())
+
 const unsubscribe = bridge.onEvenHubEvent(event => {
   const pcm = event.audioEvent?.audioPcm
   if (pcm) {
-    if (screen.name === 'recording') audio.push(pcm)
+    onAudio(pcm)
     return
   }
 
@@ -227,10 +242,10 @@ const unsubscribe = bridge.onEvenHubEvent(event => {
       onTap()
       break
     case OsEventTypeList.SCROLL_BOTTOM_EVENT:
-      onScroll(1)
+      onSwipe(1)
       break
     case OsEventTypeList.SCROLL_TOP_EVENT:
-      onScroll(-1)
+      onSwipe(-1)
       break
     case OsEventTypeList.SYSTEM_EXIT_EVENT:
     case OsEventTypeList.ABNORMAL_EXIT_EVENT:

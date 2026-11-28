@@ -23,11 +23,11 @@ export const mockEmails: Email[] = [
 ]
 
 export const mockSummaries: Record<string, string> = {
-  m1: 'Needs your OK on the contract draft by Friday',
-  m2: 'Asks if lunch tomorrow at 1pm still works',
-  m3: 'Berlin flight moved to 18:40',
+  m1: 'needs your OK on the contract draft by Friday',
+  m2: 'asks if lunch tomorrow at 1pm still works',
+  m3: 'your Berlin flight now departs at 18:40',
 }
 
 export const mockTranscript = "Tell her I'll confirm by Thursday evening"
 
-export const mockDraft = "Hi Anna,\n\nI'll confirm the draft by Thursday evening.\n\nBest regards"
+export const mockDraft = "Hi Anna, I'll confirm the draft by Thursday evening."
