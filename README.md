@@ -1,35 +1,93 @@
-# stride
-Stride: what needs to be done by Friday evening
+# Stride
 
-Submission deadline: Saturday, November 29, 11:59 LA time. We want to submit by 10:00. Checkpoint: a working version in the simulator by Friday evening.
+**Email, calendar and Telegram in one app for Even Realities G2 glasses, built for when you are walking.**
 
-0. Setup (1 hour)
+Stride shows one line at a time, and you answer by speaking. You never take out your phone.
 
+## What it does
+
+- **Mail:** shows your latest important Gmail messages, each cut down by Claude to one line such as "Anna Keller: needs your OK on the contract draft by Friday". Swipe to move between them.
+- **Voice reply:** tap an email and say what you want to answer. Claude writes the reply, the glasses show it, and a tap sends it from your Gmail account in the same thread.
+- **Telegram:** hold, then say "Message Dima: I'm on my way". Claude finds Dima among your contacts and recent chats, the glasses show the recipient and the text, and a tap sends it from your own Telegram account (not a bot).
+- **Next meeting:** swipe up from the first email to see when your next meeting starts, who it is with and where. It also appears on its own 30 minutes before the start.
+
+Nothing is sent without a confirming tap. If Stride is not sure who you mean, it asks you to say it again instead of guessing.
+
+## Gestures
+
+| Screen | Tap | Double tap | Swipe | Hold |
+|---|---|---|---|---|
+| Mail | Dictate a reply | Exit | Next or previous email; up from the first email opens the next meeting | Dictate a Telegram message |
+| Listening | Finish now | Cancel | | |
+| Reply or message draft | Send | Dictate again | | |
+| Next meeting | Back to mail | Exit | Down: back to mail | |
+
+Recording also ends on its own after about 1.5 seconds of silence.
+
+## How it works
+
+The glasses run a small web app that draws text and listens for gestures and microphone audio. The glasses' WebView cannot sign in to Google or call outside services on its own, so everything else goes through the Stride server:
+
+```
+G2 glasses (web app)  ──/api──▶  Stride server ──▶ Gmail, Google Calendar
+                                               ──▶ Deepgram (speech to text)
+                                               ──▶ Claude (summaries, drafts, recipient matching)
+                                               ──▶ Telegram (TDLib, your own account)
+```
+
+The server is single-user: it holds one Google sign-in and one Telegram session, stored in `server/.data/`.
+
+## Stack
+
+- **Glasses app:** TypeScript, Vite, `@evenrealities/even_hub_sdk`
+- **Server:** Node.js 22, Express, run with `tsx`
+- **Claude:** `@anthropic-ai/sdk`, model `claude-opus-5-5`
+- **Speech to text:** Deepgram `nova-3` (multilingual), from the glasses' 16 kHz PCM
+- **Mail and calendar:** Gmail API and Google Calendar API through `googleapis`
+- **Telegram:** TDLib through `tdl` and `prebuilt-tdlib`
+
+## How to run
+
+You need Node.js 22 or newer.
+
+```sh
+npm install
 npm install -g @evenrealities/evenhub-cli @evenrealities/evenhub-simulator
-Template: npx degit even-realities/evenhub-templates/minimal into the repository github.com/daemon4d-us/stride
-Documentation: https://hub.evenrealities.com/docs/get-started/index
+```
 
-1. Server (all external calls go through it, since the glasses' WebView can't make them directly)
+### Try it without any keys
 
-Google sign-in (Gmail + Calendar) through a separate web page on the server, because Google sign-in doesn't work inside the glasses. For the demo, you can sign in once with your own account.
-Speech recognition: the microphone outputs 16 kHz PCM, which we send to the server and run through any STT there (Whisper, Deepgram, Soniox).
-Claude: shortens each email to 1 line and drafts a reply.
+Mock mode uses canned emails, a canned transcript and a canned meeting. Nothing is sent anywhere.
 
-2. Feature priority (if you run out of time, cut from the bottom)
+```sh
+npm run server:mock   # terminal 1: server on http://localhost:8787
+npm run dev           # terminal 2: glasses app on http://localhost:5173
+npm run simulate      # terminal 3: the EvenHub simulator
+```
 
-Gmail: latest important emails, Claude writes 1 line for each, swipe to scroll through them.
-Voice reply to an email: I say a phrase → Claude writes the reply → tap sends, double tap cancels.
-Telegram: "Message Dima: I'm on my way" → sent. A bot is simpler, but a bot can only message people who have started it. That's enough for the demo, but for the Telegram prize it's better to send real messages from the user's account (TDLib or Telethon), if you have time.
-Calendar: next meeting (when, with whom, what about). Only if there's time left.
+### Run it with real accounts
 
-3. Display: 576×288, text and borders only. While walking, show 1 large line, with details on tap. Nastya will send Figma mockups.
+1. Copy `.env.example` to `.env` and fill it in. The file says where each key comes from:
+   - **Google:** an OAuth client ID (Web application) with the redirect URI `http://localhost:8787/auth/google/callback`, and the Gmail API and Google Calendar API enabled for the project.
+   - **Anthropic:** an API key.
+   - **Deepgram:** an API key.
+   - **Telegram:** an `api_id` and `api_hash` from `https://my.telegram.org`.
+2. Start the server with `npm run server`, then `npm run dev` and `npm run simulate` as above.
+3. Sign in once, in a normal browser:
+   - Google: `http://localhost:8787/auth/google`
+   - Telegram: `http://localhost:8787/auth/telegram` (phone number, login code, and your two-step password if you have one)
 
-4. By Saturday morning
+Stride asks Google for permission to read mail, send mail and read the calendar. Email text, your spoken instructions and the names of your Telegram contacts are sent to Claude; audio is sent to Deepgram.
 
-Record the simulator screen following the script: email → voice reply → "Sent" → Telegram → meeting.
-README: what it does, how to run it, the stack, and a required separate section on what was built before November 23 (per hackathon rules).
-Create a Build on DoraHacks: name Stride, repository, video, backup Discord contact daemon4d.us, add @anastasiakiek to the team.
+### Real glasses
 
-How we stand out from competitors (the hackathon already has Nod with Gmail and Claude, plus 5 or 6 Telegram apps): email, calendar and Telegram in 1 app, built around an "on the go, walking" scenario. This needs to come across in the video and be the first line of the description.
+Stride has been developed and tested in the EvenHub simulator, and has not yet been run on physical glasses. To try it there, host the server at a public address, set `PUBLIC_URL` in `.env`, build the app with `VITE_API_URL` set to that address, add the server's host to the network permission in `app.json`, and run `npm run pack`.
 
-The riskiest parts for him will be Google sign-in and speech recognition, so he should start with those. If you want, I can also write a short DoraHacks description for Stride, so on Saturday you only need to paste it in.
+## Built before November 23
+
+Nothing. The repository was created on November 23 with an empty README, and all code was written during the hackathon. The git history shows this.
+
+## Team
+
+- Dmitrii: code
+- Anastasia: design (Figma mockups)
