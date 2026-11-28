@@ -31,3 +31,12 @@ export const mockSummaries: Record<string, string> = {
 export const mockTranscript = "Tell her I'll confirm by Thursday evening"
 
 export const mockDraft = "Hi Anna, I'll confirm the draft by Thursday evening."
+
+export const mockPeople = [
+  { chatId: 101, name: 'Dima Petrov' },
+  { chatId: 102, name: 'Nastya' },
+]
+
+export const mockCommandTranscript = "Message Dima: I'm on my way"
+
+export const mockCommand = { chatId: 101, spokenName: 'Dima', message: "I'm on my way" }

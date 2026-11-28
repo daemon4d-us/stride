@@ -6,6 +6,15 @@ export interface Status {
   mock: boolean
   signedIn: boolean
   signInUrl: string
+  telegram: boolean
+  telegramSignInUrl: string
+}
+
+export interface MessageCommand {
+  /** null when the recipient could not be matched to one person. */
+  chatId: number | null
+  name: string
+  message: string
 }
 
 export interface EmailItem {
@@ -33,9 +42,10 @@ function postJson<T>(path: string, body: unknown) {
 export const api = {
   status: () => call<Status>('/api/status'),
   emails: async () => (await call<{ emails: EmailItem[] }>('/api/emails')).emails,
-  stt: async (pcm: Uint8Array) =>
+  // `kind` only selects the canned transcript when the server runs in mock mode.
+  stt: async (pcm: Uint8Array, kind: 'reply' | 'command') =>
     (
-      await call<{ text: string }>('/api/stt', {
+      await call<{ text: string }>(`/api/stt?mock=${kind}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
         body: pcm as BufferSource,
@@ -44,4 +54,6 @@ export const api = {
   draft: async (emailId: string, instruction: string) =>
     (await postJson<{ draft: string }>('/api/reply/draft', { emailId, instruction })).draft,
   send: (emailId: string, text: string) => postJson<{ sent: boolean }>('/api/reply/send', { emailId, text }),
+  command: (transcript: string) => postJson<MessageCommand>('/api/telegram/command', { transcript }),
+  telegramSend: (chatId: number, text: string) => postJson<{ sent: boolean }>('/api/telegram/send', { chatId, text }),
 }

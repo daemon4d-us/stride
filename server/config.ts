@@ -21,6 +21,9 @@ export const config = {
   googleClientId: process.env.GOOGLE_CLIENT_ID ?? '',
   googleClientSecret: process.env.GOOGLE_CLIENT_SECRET ?? '',
   deepgramApiKey: process.env.DEEPGRAM_API_KEY ?? '',
+  // From https://my.telegram.org → API development tools.
+  telegramApiId: Number(process.env.TELEGRAM_API_ID ?? 0),
+  telegramApiHash: process.env.TELEGRAM_API_HASH ?? '',
   hasAnthropicKey: Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN),
   dataDir: path.join(here, '.data'),
 }

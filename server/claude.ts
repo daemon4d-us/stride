@@ -7,13 +7,13 @@ let client: Anthropic | undefined
 
 const MODEL = 'claude-opus-5-5'
 
-async function ask(system: string, user: string): Promise<string> {
+async function ask(system: string, user: string, schema?: Record<string, unknown>): Promise<string> {
   client ??= new Anthropic()
   const response = await client.beta.messages.create({
     model: MODEL,
     max_tokens: 16000,
     // Short, latency-sensitive outputs read while walking: keep reasoning light.
-    output_config: { effort: 'low' },
+    output_config: { effort: 'low', ...(schema ? { format: { type: 'json_schema' as const, schema } } : {}) },
     // If a safety classifier declines, the API retries on a fallback model in the same call.
     betas: ['server-side-fallback-2026-07-01'],
     fallbacks: 'default',
@@ -48,4 +48,47 @@ Reply with the email body only: no subject line, no commentary.`
 
 export function draftReply(email: Email, instruction: string) {
   return ask(REPLY_SYSTEM, `${emailBlock(email)}\n\n<spoken_reply>\n${instruction}\n</spoken_reply>`)
+}
+
+export interface Person {
+  chatId: number
+  name: string
+}
+
+export interface MessageCommand {
+  /** chatId of the recipient, or null when nobody in the list matches. */
+  chatId: number | null
+  /** The recipient as the speaker named them. */
+  spokenName: string
+  message: string
+}
+
+const COMMAND_SYSTEM = `You turn a spoken command into a Telegram message for someone wearing smart glasses. They say something like "Message Dima: I'm on my way" and then confirm it on a small display with a tap.
+
+You get the transcript of what they said and the list of people they can message. The transcript comes from speech recognition, so names are often misspelled or written in another alphabet than in the list ("Dima" may be listed as "Дима" or "Dmitry Ivanov"). Pick the person they most plausibly meant. If two people fit equally well, or nobody fits, set chatId to null rather than guessing: a message to the wrong person is worse than asking again.
+
+The message is what they want delivered, in their words and their language, without the "message Dima" part. Fix obvious recognition errors and punctuation, and don't add anything they didn't say. If the transcript is not a request to message someone, set chatId to null and message to an empty string.`
+
+const COMMAND_SCHEMA = {
+  type: 'object',
+  properties: {
+    chatId: { type: ['integer', 'null'] },
+    spokenName: { type: 'string' },
+    message: { type: 'string' },
+  },
+  required: ['chatId', 'spokenName', 'message'],
+  additionalProperties: false,
+}
+
+export async function parseMessageCommand(transcript: string, people: Person[]): Promise<MessageCommand> {
+  const list = people.map(p => `${p.chatId}\t${p.name}`).join('\n')
+  const raw = await ask(
+    COMMAND_SYSTEM,
+    `<people>\n${list}\n</people>\n\n<transcript>\n${transcript}\n</transcript>`,
+    COMMAND_SCHEMA,
+  )
+  const parsed = JSON.parse(raw) as MessageCommand
+  // Only accept an id that is really in the list.
+  if (parsed.chatId !== null && !people.some(p => p.chatId === parsed.chatId)) parsed.chatId = null
+  return parsed
 }

@@ -1,6 +1,6 @@
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { config } from './config.ts'
-import { draftReply, summarizeEmail } from './claude.ts'
+import { draftReply, parseMessageCommand, summarizeEmail } from './claude.ts'
 import {
   getEmail,
   googleAuthUrl,
@@ -11,8 +11,24 @@ import {
   sendReply,
   type Email,
 } from './google.ts'
-import { mockDraft, mockEmails, mockSummaries, mockTranscript } from './mock.ts'
+import {
+  mockCommand,
+  mockCommandTranscript,
+  mockDraft,
+  mockEmails,
+  mockPeople,
+  mockSummaries,
+  mockTranscript,
+} from './mock.ts'
 import { transcribe } from './stt.ts'
+import {
+  telegramAuth,
+  telegramConfigured,
+  telegramPeople,
+  telegramSend,
+  telegramStart,
+  telegramSubmit,
+} from './telegram.ts'
 
 const app = express()
 app.use(express.json())
@@ -48,6 +64,60 @@ app.get('/auth/google/callback', async (req, res) => {
   res.send('Signed in. You can close this tab and go back to the glasses.')
 })
 
+// --- Telegram sign-in: phone number, then the login code, then the two-step password if one is set.
+// The values go straight from this page to TDLib; they are not logged or stored by Stride.
+
+const TELEGRAM_PROMPTS: Record<string, { label: string; type: string; hint: string }> = {
+  phone: { label: 'Phone number', type: 'tel', hint: 'In international format, for example +14155550123.' },
+  code: { label: 'Login code', type: 'text', hint: 'Telegram just sent it to your Telegram app or by SMS.' },
+  password: { label: 'Two-step verification password', type: 'password', hint: 'The password you set in Telegram.' },
+}
+
+function escapeHtml(text: string) {
+  return text.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] ?? c)
+}
+
+function telegramPage() {
+  const { step, error } = telegramAuth()
+  const prompt = TELEGRAM_PROMPTS[step]
+  let body: string
+  if (prompt) {
+    body = `<form method="post" autocomplete="off">
+      <label>${prompt.label}<br><input name="value" type="${prompt.type}" autofocus required></label>
+      <p class="hint">${prompt.hint}</p>
+      <button>Continue</button>
+    </form>`
+  } else if (step === 'ready') {
+    body = '<p>Signed in to Telegram. You can close this tab and go back to the glasses.</p>'
+  } else if (step === 'unconfigured') {
+    body = '<p>Set TELEGRAM_API_ID and TELEGRAM_API_HASH in .env, then restart the server.</p>'
+  } else if (step === 'failed') {
+    body = '<p>Telegram sign-in failed. Restart the server to try again.</p>'
+  } else {
+    body = '<p>Connecting to Telegram…</p><script>setTimeout(() => location.reload(), 1500)</script>'
+  }
+  return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Stride · Telegram sign-in</title>
+    <style>body{font:16px/1.5 system-ui,sans-serif;max-width:26rem;margin:3rem auto;padding:0 1rem}
+    input{font:inherit;padding:.4rem;width:100%;box-sizing:border-box;margin-top:.3rem}
+    button{font:inherit;padding:.4rem 1rem}.hint{color:#666;font-size:.9em}.error{color:#b00020}</style>
+    <h1>Stride · Telegram</h1>
+    ${error ? `<p class="error">${escapeHtml(error)}</p>` : ''}
+    ${body}`
+}
+
+app.get('/auth/telegram', (_req, res) => {
+  res.send(telegramPage())
+})
+
+app.post('/auth/telegram', express.urlencoded({ extended: false }), async (req, res) => {
+  const before = telegramAuth().step
+  telegramSubmit(String((req.body as { value?: string }).value ?? '').trim())
+  // Give TDLib a moment to move to the next step before showing the page again.
+  for (let i = 0; i < 40 && telegramAuth().step === before; i++) await new Promise(r => setTimeout(r, 250))
+  res.redirect('/auth/telegram')
+})
+
 // --- API used by the glasses app.
 
 app.get('/api/status', (_req, res) => {
@@ -55,7 +125,10 @@ app.get('/api/status', (_req, res) => {
     mock: config.mock,
     signedIn: config.mock || googleSignedIn(),
     signInUrl: `${config.publicUrl}/auth/google`,
+    telegram: config.mock || telegramAuth().step === 'ready',
+    telegramSignInUrl: `${config.publicUrl}/auth/telegram`,
     configured: {
+      telegram: telegramConfigured(),
       google: googleConfigured(),
       claude: config.hasAnthropicKey,
       stt: Boolean(config.deepgramApiKey),
@@ -103,7 +176,8 @@ app.post('/api/stt', express.raw({ type: 'application/octet-stream', limit: '20m
     res.status(400).json({ error: 'No audio received' })
     return
   }
-  res.json({ text: config.mock ? mockTranscript : await transcribe(pcm) })
+  const mockText = req.query.mock === 'command' ? mockCommandTranscript : mockTranscript
+  res.json({ text: config.mock ? mockText : await transcribe(pcm) })
 })
 
 app.post('/api/reply/draft', async (req, res) => {
@@ -127,6 +201,32 @@ app.post('/api/reply/send', async (req, res) => {
   res.json({ sent: true })
 })
 
+// A spoken command such as "Message Dima: I'm on my way", resolved to a person and a message.
+app.post('/api/telegram/command', async (req, res) => {
+  const { transcript } = req.body as { transcript?: string }
+  if (!transcript) {
+    res.status(400).json({ error: 'transcript is required' })
+    return
+  }
+  const people = config.mock ? mockPeople : await telegramPeople()
+  const command = config.mock ? mockCommand : await parseMessageCommand(transcript, people)
+  res.json({
+    chatId: command.chatId,
+    name: people.find(p => p.chatId === command.chatId)?.name.replace(/ \(myself.*\)$/, "") ?? command.spokenName,
+    message: command.message,
+  })
+})
+
+app.post('/api/telegram/send', async (req, res) => {
+  const { chatId, text } = req.body as { chatId?: number; text?: string }
+  if (typeof chatId !== 'number' || !text) {
+    res.status(400).json({ error: 'chatId and text are required' })
+    return
+  }
+  if (!config.mock) await telegramSend(chatId, text)
+  res.json({ sent: true })
+})
+
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   console.error(err)
   res.status(500).json({ error: err instanceof Error ? err.message : String(err) })
@@ -135,4 +235,8 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 app.listen(config.port, () => {
   console.log(`Stride server on ${config.publicUrl}${config.mock ? ' (MOCK mode)' : ''}`)
   if (!config.mock && !googleSignedIn()) console.log(`Sign in to Google: ${config.publicUrl}/auth/google`)
+  if (!config.mock && telegramConfigured()) {
+    telegramStart()
+    console.log(`Telegram sign-in (first run only): ${config.publicUrl}/auth/telegram`)
+  }
 })
