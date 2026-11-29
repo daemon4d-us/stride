@@ -1,5 +1,5 @@
 import { waitForEvenAppBridge, OsEventTypeList } from '@evenrealities/even_hub_sdk'
-import { api, type EmailItem, type Meeting, type Status } from './api'
+import { api, type EmailItem, type Meeting, type MessageCommand, type Status } from './api'
 import { Display, type View } from './display'
 import { Recorder, meter } from './recorder'
 
@@ -210,6 +210,15 @@ function stopListening() {
   return done
 }
 
+// Why nobody was picked: no name heard, nobody by that name, or several people by that name.
+function noRecipient(command: MessageCommand) {
+  if (!command.name) return "Didn't catch who to message."
+  if (command.matches.length === 0) return `No "${command.name}" in your Telegram contacts.`
+  const shown = command.matches.slice(0, 3).join(', ')
+  const more = command.matches.length > 3 ? ` +${command.matches.length - 3}` : ''
+  return `Several people match "${command.name}": ${shown}${more}. Say the full name.`
+}
+
 const NOT_HEARD = "Didn't catch that.\nTap to retry."
 
 async function finishListening(voice: Voice) {
@@ -232,8 +241,7 @@ async function finishListening(voice: Voice) {
     const command = await api.command(heard)
     if (command.chatId === null || !command.message) {
       // Never guess a recipient: ask again instead.
-      const who = command.name ? `Not sure who "${command.name}" is.` : "Didn't catch who to message."
-      go({ name: 'error', text: `${who}\nTap to retry.`, retry: voice })
+      go({ name: 'error', text: `${noRecipient(command)}\nTap to retry.`, retry: voice })
       return
     }
     go({ name: 'message', chatId: command.chatId, to: command.name, text: command.message })

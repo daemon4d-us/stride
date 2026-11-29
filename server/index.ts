@@ -217,9 +217,12 @@ app.post('/api/telegram/command', async (req, res) => {
   }
   const people = config.mock ? mockPeople : await telegramPeople()
   const command = config.mock ? mockCommand : await parseMessageCommand(transcript, people)
+  const nameOf = (id: number) => people.find(p => p.chatId === id)?.name.replace(/ \(myself.*\)$/, '')
   res.json({
     chatId: command.chatId,
-    name: people.find(p => p.chatId === command.chatId)?.name.replace(/ \(myself.*\)$/, "") ?? command.spokenName,
+    name: (command.chatId !== null && nameOf(command.chatId)) || command.spokenName,
+    // When several people fit the spoken name, their names, so the glasses can ask which one.
+    matches: command.candidates.map(nameOf).filter(Boolean),
     message: command.message,
   })
 })

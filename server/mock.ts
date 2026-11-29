@@ -39,7 +39,7 @@ export const mockPeople = [
 
 export const mockCommandTranscript = "Message Dima: I'm on my way"
 
-export const mockCommand = { chatId: 101, spokenName: 'Dima', message: "I'm on my way" }
+export const mockCommand = { chatId: 101, spokenName: 'Dima', candidates: [], message: "I'm on my way" }
 
 export function mockMeeting() {
   return {

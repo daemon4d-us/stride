@@ -60,23 +60,26 @@ export interface MessageCommand {
   chatId: number | null
   /** The recipient as the speaker named them. */
   spokenName: string
+  /** chatIds of everyone who fits the spoken name when chatId is null; empty when nobody fits. */
+  candidates: number[]
   message: string
 }
 
 const COMMAND_SYSTEM = `You turn a spoken command into a Telegram message for someone wearing smart glasses. They say something like "Message Dima: I'm on my way" and then confirm it on a small display with a tap.
 
-You get the transcript of what they said and the list of people they can message. The transcript comes from speech recognition, so names are often misspelled or written in another alphabet than in the list ("Dima" may be listed as "Дима" or "Dmitry Ivanov"). Pick the person they most plausibly meant. If two people fit equally well, or nobody fits, set chatId to null rather than guessing: a message to the wrong person is worse than asking again.
+You get the transcript of what they said and the list of people they can message. The transcript comes from speech recognition, so names are often misspelled or written in another alphabet than in the list ("Dima" may be listed as "Дима" or "Dmitry Ivanov"). Pick the person they most plausibly meant. If two people fit equally well, or nobody fits, set chatId to null rather than guessing: a message to the wrong person is worse than asking again. When chatId is null, list in candidates the chatId of every person who fits the name they said, so they can be told to be more specific; leave it empty when nobody fits. When chatId is set, leave candidates empty.
 
-The message is what they want delivered, in their words and their language, without the "message Dima" part. Fix obvious recognition errors and punctuation, and don't add anything they didn't say. If the transcript is not a request to message someone, set chatId to null and message to an empty string.`
+The message is what they want delivered, in their words and their language, without the "message Dima" part. Fix obvious recognition errors and punctuation, and don't add anything they didn't say. If the transcript is not a request to message someone, set chatId to null and both spokenName and message to an empty string.`
 
 const COMMAND_SCHEMA = {
   type: 'object',
   properties: {
     chatId: { type: ['integer', 'null'] },
     spokenName: { type: 'string' },
+    candidates: { type: 'array', items: { type: 'integer' } },
     message: { type: 'string' },
   },
-  required: ['chatId', 'spokenName', 'message'],
+  required: ['chatId', 'spokenName', 'candidates', 'message'],
   additionalProperties: false,
 }
 
@@ -90,5 +93,6 @@ export async function parseMessageCommand(transcript: string, people: Person[]):
   const parsed = JSON.parse(raw) as MessageCommand
   // Only accept an id that is really in the list.
   if (parsed.chatId !== null && !people.some(p => p.chatId === parsed.chatId)) parsed.chatId = null
+  parsed.candidates = parsed.chatId === null ? parsed.candidates.filter(id => people.some(p => p.chatId === id)) : []
   return parsed
 }

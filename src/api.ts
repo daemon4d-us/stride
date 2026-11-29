@@ -14,6 +14,8 @@ export interface MessageCommand {
   /** null when the recipient could not be matched to one person. */
   chatId: number | null
   name: string
+  /** Names of everyone who fits when the recipient is ambiguous; empty when nobody fits. */
+  matches: string[]
   message: string
 }
 
